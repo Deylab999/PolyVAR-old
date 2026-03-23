@@ -1,0 +1,28 @@
+Package: polyvar
+Title: PolyVAR: Adaptive Variance QTL Detection for Biobank Proteomics and Metabolomics
+Version: 0.2.0
+Authors@R:
+    person("Kushal K.", "Dey", email = "kushal@example.com",
+           role = c("aut", "cre"))
+Description: Genome-wide variance QTL (vQTL) detection using the PolyVAR
+    method family. PolyVAR-Omni selects between PolyVAR-KW (Kruskal-Wallis)
+    and PolyVAR-F (F-test) based on the excess kurtosis of raw LOCO residuals,
+    computed once per phenotype before the genome-wide scan. Includes adaptive
+    binary collapse for rare MAF, quantile-KW approximation (O(n log K) per
+    SNP), and batched Armadillo OLS. Implements the PolyVAR method described
+    in Dey (2026).
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.1
+LinkingTo:
+    Rcpp,
+    RcppArmadillo
+Imports:
+    Rcpp (>= 1.0.10),
+    methods
+Suggests:
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown
+NeedsCompilation: yes

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "polyvar"
+version = "0.3.0"
+description = "PolyVAR: Adaptive Genome-Wide Variance QTL Detection"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Kushal K. Dey", email = "kushal@example.com" }]
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.23", "scipy>=1.10", "pandas>=1.5"]
+
+[project.optional-dependencies]
+scan = ["pgenlib>=0.9"]
+dev  = ["pytest>=7.0", "pytest-cov", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["polyvar/tests"]
+
+[tool.ruff]
+line-length = 100

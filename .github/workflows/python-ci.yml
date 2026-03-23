@@ -1,0 +1,21 @@
+name: Python CI
+on:
+  push:
+    branches: [main, dev]
+    paths: ['python/**']
+  pull_request:
+    paths: ['python/**']
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, macos-13]
+        python: ['3.9', '3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: cd python && pip install -e ".[dev]"
+      - run: cd python && pytest polyvar/tests/ -v --tb=short

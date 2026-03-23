@@ -1,0 +1,378 @@
+---
+title: "PolyVAR Simulation Benchmark"
+subtitle: "FPR and power comparison across methods, MAFs, and phenotype distributions"
+author: "PolyVAR package"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 10, fig.height = 5)
+set.seed(42)
+```
+
+## Overview
+
+This vignette reproduces the full benchmarking simulation study from the PolyVAR
+paper.  Six methods are compared across three MAF regimes and ten phenotype
+distributions (six DGMs × mixed noise models):
+
+| Method | Description |
+|---|---|
+| **PolyVAR-Omni** | Primary method: KW if kurtosis(raw y) > 3, else F |
+| PolyVAR-KW | Kruskal-Wallis on RINT residuals (adaptive collapse) |
+| PolyVAR-F  | F-test on RINT residuals (adaptive collapse) |
+| Levene | Classical Levene test on RINT(y) with group-mean centering |
+| BF+RINT | Brown-Forsythe with linear OLS centering on RINT residuals |
+| Bartlett | Bartlett test on linear OLS residuals (no RINT) |
+
+**Key design choices tested:**
+
+- Adaptive binary collapse at rare MAF (threshold = 100)
+- Kurtosis-based test selection in PolyVAR-Omni
+- Quantile-KW approximation (K = 50 bins)
+- Genotype encoding via standardised g* and g*²−1
+
+---
+
+## Setup and method implementations
+
+```{r methods}
+library(polyvar)  # for rint_transform, excess_kurtosis, compute_bin_boundaries
+
+# ── Simulation parameters ──────────────────────────────────────────────────
+N_SIM     <- 200L
+n         <- 15000L
+alpha     <- 0.05
+THRESH    <- 100L   # adaptive collapse threshold
+K_BINS    <- 50L    # quantile bins for KW
+KURT_THRESH <- 3.0  # Omni kurtosis threshold
+
+# ── Pure R implementations mirroring Rcpp kernels (for clarity) ──────────────
+rint_fn <- function(y) rint_transform(y)
+std_fn  <- function(x) { x <- x - mean(x); x / sd(x) }
+kurt_fn <- function(x) excess_kurtosis(x)
+
+kw_p <- function(ae, G, df) {
+  rk  <- rank(ae, ties.method = "average")
+  n_  <- length(rk); Rba <- (n_ + 1) / 2
+  H   <- sum(vapply(split(rk, G), function(x)
+              length(x) * (mean(x) - Rba)^2, numeric(1)))
+  pchisq(max(H * 12 / (n_ * (n_ + 1)), 0), df = df, lower.tail = FALSE)
+}
+
+f_p <- function(ae, G, df) {
+  zg <- split(ae, G); ng <- sapply(zg, length)
+  SS_b <- sum(ng * (sapply(zg, mean) - mean(ae))^2)
+  SS_w <- sum(unlist(lapply(zg, function(x) (x - mean(x))^2)))
+  pf((SS_b / df) / (SS_w / (length(ae) - df - 1)),
+     df1 = df, df2 = length(ae) - df - 1, lower.tail = FALSE)
+}
+
+# Adaptive OLS + collapse
+ols_fit <- function(yr, gs, g2c, G) {
+  if (min(tabulate(G + 1, 3)) < THRESH) {
+    b <- sum(gs * yr) / sum(gs^2)
+    list(e = yr - b * gs, G2 = as.integer(G > 0), df = 1L, b = b, d = 0)
+  } else {
+    s11 <- sum(gs^2); s12 <- sum(gs * g2c); s22 <- sum(g2c^2)
+    sy1 <- sum(gs * yr); sy2 <- sum(g2c * yr); det <- s11 * s22 - s12^2
+    b <- (s22 * sy1 - s12 * sy2) / det
+    d <- (s11 * sy2 - s12 * sy1) / det
+    list(e = yr - b * gs - d * g2c, G2 = G, df = 2L, b = b, d = d)
+  }
+}
+
+# Six methods (all take raw r, RINT yr, standardised gs/g2c, raw G)
+m_pv6_kw <- function(r, yr, gs, g2c, G) {
+  ol <- ols_fit(yr, gs, g2c, G); kw_p(abs(ol$e), ol$G2, ol$df)
+}
+m_pv6_f  <- function(r, yr, gs, g2c, G) {
+  ol <- ols_fit(yr, gs, g2c, G); f_p(abs(ol$e), ol$G2, ol$df)
+}
+m_pv6_omni <- function(r, yr, gs, g2c, G) {
+  if (kurt_fn(r) > KURT_THRESH) m_pv6_kw(r, yr, gs, g2c, G)
+  else                           m_pv6_f(r,  yr, gs, g2c, G)
+}
+m_levene <- function(r, yr, gs, g2c, G) {
+  mg <- tapply(yr, G, mean); z <- abs(yr - mg[as.character(G)])
+  zg <- split(z, G); ng <- sapply(zg, length)
+  pf((sum(ng * (sapply(zg, mean) - mean(z))^2) / 2) /
+     (sum(unlist(lapply(zg, function(x) (x - mean(x))^2))) / (n - 3)),
+     df1 = 2, df2 = n - 3, lower.tail = FALSE)
+}
+m_bf <- function(r, yr, gs, g2c, G) {
+  b <- sum(gs * yr) / sum(gs^2); e <- yr - b * gs
+  mg <- tapply(e, G, median); z <- abs(e - mg[as.character(G)])
+  zg <- split(z, G); ng <- sapply(zg, length)
+  pf((sum(ng * (sapply(zg, mean) - mean(z))^2) / 2) /
+     (sum(unlist(lapply(zg, function(x) (x - mean(x))^2))) / (n - 3)),
+     df1 = 2, df2 = n - 3, lower.tail = FALSE)
+}
+m_bartlett <- function(r, yr, gs, g2c, G) {
+  b  <- sum(gs * yr) / sum(gs^2); e <- yr - b * gs
+  zg <- split(e, G); ng <- sapply(zg, length); K_g <- length(zg)
+  sp2 <- sum(mapply(function(x, n_) (n_ - 1) * var(x), zg, ng)) / (n - K_g)
+  if (sp2 <= 0) return(1)
+  B_ <- (n - K_g) * log(sp2) - sum((ng - 1) * log(sapply(zg, var) + 1e-12))
+  C_ <- 1 + (sum(1 / (ng - 1)) - 1 / (n - K_g)) / (3 * (K_g - 1))
+  pchisq(B_ / C_, df = K_g - 1, lower.tail = FALSE)
+}
+
+METHODS <- list(
+  "PolyVAR-Omni" = m_pv6_omni,
+  "PolyVAR-KW"   = m_pv6_kw,
+  "PolyVAR-F"    = m_pv6_f,
+  "Levene"       = m_levene,
+  "BF+RINT"      = m_bf,
+  "Bartlett"     = m_bartlett
+)
+```
+
+## Data generating models
+
+```{r dgms}
+# Signal: binary GxE, gamma = 0.28
+sig_fn <- function(gs, E) { Eb <- rbinom(n, 1, 0.5); 0.28 * gs * Eb }
+
+DGMS <- list(
+  # Null / reference
+  list(nm = "Normal",            grp = "null",    fn = function(gs) rnorm(n)),
+  # Skewed / heavy tails — relevant for proteins and metabolites
+  list(nm = "Log-normal",        grp = "dist",    fn = function(gs) std_fn(rlnorm(n, 0, 0.7))),
+  list(nm = "Heavy (Gamma 0.5)", grp = "dist",    fn = function(gs) std_fn(rgamma(n, 0.5, 1))),
+  list(nm = "VHeavy (Pareto)",   grp = "dist",    fn = function(gs) { u <- runif(n, 0.01, 1); std_fn(1 / u^2) }),
+  # mQTL confounders — realistic for blood proteins/metabolites
+  list(nm = "mQTL b=0.05",       grp = "mqtl",    fn = function(gs) 0.05 * gs + rnorm(n)),
+  list(nm = "mQTL b=0.10",       grp = "mqtl",    fn = function(gs) 0.10 * gs + rnorm(n)),
+  list(nm = "mQTL b=0.20",       grp = "mqtl",    fn = function(gs) 0.20 * gs + rnorm(n)),
+  # Outlier contamination — rare variant backgrounds
+  list(nm = "Outlier 1%",        grp = "outlier", fn = function(gs) {
+    out <- runif(n) < 0.01; std_fn(ifelse(out, rnorm(n, 0, 5), rnorm(n)))
+  }),
+  list(nm = "Outlier 5%",        grp = "outlier", fn = function(gs) {
+    out <- runif(n) < 0.05; std_fn(ifelse(out, rnorm(n, 0, 5), rnorm(n)))
+  }),
+  list(nm = "Outlier 10%",       grp = "outlier", fn = function(gs) {
+    out <- runif(n) < 0.10; std_fn(ifelse(out, rnorm(n, 0, 5), rnorm(n)))
+  })
+)
+```
+
+## Core simulation function
+
+```{r sim-fn}
+run_sim <- function(maf_v, dgm_list = DGMS, n_sim = N_SIM) {
+  p <- maf_v; q <- 1 - p
+  probs_  <- c(q^2, 2*p*q, p^2)
+  g_vals_ <- c(-sqrt(p/q)*sqrt(2), (1-2*p)/sqrt(2*p*q), sqrt(q/p)*sqrt(2))
+  exp_n2  <- round(n * p^2)
+  fires   <- exp_n2 < THRESH
+
+  nm <- names(METHODS)
+  results <- vector("list", length(dgm_list))
+  names(results) <- sapply(dgm_list, `[[`, "nm")
+
+  for (dgm in dgm_list) {
+    res0 <- res1 <- matrix(NA, n_sim, length(nm), dimnames = list(NULL, nm))
+
+    for (s in seq_len(n_sim)) {
+      set.seed(s)
+      G  <- sample(0:2, n, TRUE, probs_)
+      gs <- g_vals_[G + 1]; g2c <- gs^2 - 1; E <- rnorm(n)
+      r0 <- dgm$fn(gs)
+      r1 <- std_fn(r0 + sig_fn(gs, E))
+      yr0 <- rint_fn(r0); yr1 <- rint_fn(r1)
+
+      for (m in nm) {
+        res0[s, m] <- tryCatch(METHODS[[m]](r0, yr0, gs, g2c, G), error = function(e) NA)
+        res1[s, m] <- tryCatch(METHODS[[m]](r1, yr1, gs, g2c, G), error = function(e) NA)
+      }
+    }
+
+    results[[dgm$nm]] <- list(
+      fpr   = colMeans(res0 < alpha, na.rm = TRUE) * 100,
+      power = colMeans(res1 < alpha, na.rm = TRUE) * 100,
+      grp   = dgm$grp
+    )
+  }
+
+  list(maf = maf_v, exp_n2 = exp_n2, fires = fires, results = results)
+}
+```
+
+## Run simulations
+
+```{r run, cache=TRUE}
+message("Running MAF=0.40 ...")
+sim_040 <- run_sim(0.40)
+message("Running MAF=0.10 ...")
+sim_010 <- run_sim(0.10)
+message("Running MAF=0.01 ...")
+sim_001 <- run_sim(0.01)
+```
+
+## Results tables
+
+```{r tables-fn}
+print_table <- function(sim, caption = NULL) {
+  maf   <- sim$maf
+  nm    <- names(METHODS)
+  cat("\n###", caption, sprintf("(MAF=%.2f, E[n_G=2]=%d, collapse:%s)\n\n",
+      maf, sim$exp_n2, if (sim$fires) "ALWAYS" else "never"))
+
+  hdr <- sprintf("%-20s | %-5s | %s\n", "DGM", "Metr",
+                 paste(sprintf("%12s", nm), collapse = " "))
+  sep <- paste(rep("-", nchar(hdr)), collapse = "")
+  cat(hdr, sep, "\n", sep = "")
+
+  prev_grp <- ""
+  for (dn in names(sim$results)) {
+    r <- sim$results[[dn]]
+    if (r$grp != prev_grp && prev_grp != "") cat(sep, "\n")
+    prev_grp <- r$grp
+    mf <- min(r$fpr, na.rm = TRUE)
+    mp <- max(r$power, na.rm = TRUE)
+    fpr_s <- sprintf("%11.1f%%%s", r$fpr,
+                     ifelse(!is.na(r$fpr) & r$fpr <= mf + 0.5, "*", " "))
+    pwr_s <- sprintf("%11.1f%%%s", r$power,
+                     ifelse(!is.na(r$power) & r$power >= mp - 0.5, "*", " "))
+    cat(sprintf("%-20s | FPR   | %s\n", dn, paste(fpr_s, collapse = " ")))
+    cat(sprintf("%-20s | Power | %s\n", "",  paste(pwr_s, collapse = " ")))
+  }
+  cat("\n* = best within 0.5pp\n\n")
+}
+```
+
+```{r table-040}
+print_table(sim_040, "High MAF")
+```
+
+```{r table-010}
+print_table(sim_010, "Medium MAF")
+```
+
+```{r table-001}
+print_table(sim_001, "Low MAF (rare variant)")
+```
+
+## Summary plots
+
+```{r plots, fig.height=8}
+library(ggplot2)
+
+# Flatten results to data.frame for plotting
+flatten_sim <- function(sim) {
+  rows <- list()
+  for (dn in names(sim$results)) {
+    r <- sim$results[[dn]]
+    for (m in names(METHODS)) {
+      rows[[length(rows) + 1]] <- data.frame(
+        dgm    = dn,
+        grp    = r$grp,
+        method = m,
+        fpr    = r$fpr[m],
+        power  = r$power[m],
+        maf    = sim$maf,
+        stringsAsFactors = FALSE
+      )
+    }
+  }
+  do.call(rbind, rows)
+}
+
+df_all <- do.call(rbind, lapply(list(sim_040, sim_010, sim_001), flatten_sim))
+df_all$maf_label <- factor(paste0("MAF=", df_all$maf),
+                            levels = c("MAF=0.4","MAF=0.1","MAF=0.01"))
+df_all$method <- factor(df_all$method, levels = names(METHODS))
+
+COLS <- c("PolyVAR-Omni" = "#1f77b4",
+          "PolyVAR-KW"   = "#ff7f0e",
+          "PolyVAR-F"    = "#2ca02c",
+          "Levene"       = "#d62728",
+          "BF+RINT"      = "#9467bd",
+          "Bartlett"     = "#8c564b")
+
+# FPR plot (null and mQTL rows)
+df_fpr <- subset(df_all, grp %in% c("null", "mqtl", "dist"))
+ggplot(df_fpr, aes(x = dgm, y = fpr, fill = method)) +
+  geom_bar(stat = "identity", position = "dodge", width = 0.7) +
+  geom_hline(yintercept = 5, linetype = "dashed", colour = "grey40") +
+  facet_wrap(~maf_label, scales = "free_x", ncol = 3) +
+  scale_fill_manual(values = COLS) +
+  labs(title = "FPR by distribution and MAF",
+       subtitle = "Dashed line = nominal 5%",
+       x = NULL, y = "FPR (%)", fill = "Method") +
+  theme_bw(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 40, hjust = 1),
+        legend.position = "bottom")
+
+# Power plot (outlier rows)
+df_pwr <- subset(df_all, grp == "outlier")
+ggplot(df_pwr, aes(x = dgm, y = power, fill = method)) +
+  geom_bar(stat = "identity", position = "dodge", width = 0.7) +
+  facet_wrap(~maf_label, scales = "free_x", ncol = 3) +
+  scale_fill_manual(values = COLS) +
+  labs(title = "Power under outlier contamination (binary GxE, γ=0.28)",
+       x = NULL, y = "Power (%)", fill = "Method") +
+  theme_bw(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 40, hjust = 1),
+        legend.position = "bottom")
+
+# Power under heavy tails
+df_ht <- subset(df_all, grp == "dist")
+ggplot(df_ht, aes(x = dgm, y = power, fill = method)) +
+  geom_bar(stat = "identity", position = "dodge", width = 0.7) +
+  facet_wrap(~maf_label, scales = "free_x", ncol = 3) +
+  scale_fill_manual(values = COLS) +
+  labs(title = "Power under heavy-tailed distributions",
+       x = NULL, y = "Power (%)", fill = "Method") +
+  theme_bw(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 40, hjust = 1),
+        legend.position = "bottom")
+```
+
+## Kurtosis-based selection diagnostics
+
+```{r kurt-diag}
+# Show what kurtosis values look like for each DGM — validates Omni threshold
+kurt_tab <- data.frame(
+  DGM  = sapply(DGMS, `[[`, "nm"),
+  kurt = sapply(DGMS, function(d) {
+    mean(replicate(200, { set.seed(sample.int(1e6, 1)); kurt_fn(d$fn(NULL)) }))
+  })
+)
+kurt_tab$selected <- ifelse(kurt_tab$kurt > KURT_THRESH, "KW", "F")
+knitr::kable(kurt_tab, digits = 2, col.names = c("DGM", "Mean excess kurtosis", "Omni selects"),
+             caption = "Kurtosis of raw (pre-RINT) standardised phenotype. Omni threshold = 3.0")
+```
+
+## Adaptive collapse diagnostics
+
+```{r collapse-diag}
+collapse_tab <- data.frame(
+  MAF     = c(0.40, 0.25, 0.10, 0.05, 0.01),
+  E_nG2   = round(n * c(0.40, 0.25, 0.10, 0.05, 0.01)^2),
+  Fires   = c(0.40, 0.25, 0.10, 0.05, 0.01)^2 * n < THRESH,
+  Regime  = c("3-group joint OLS", "3-group joint OLS",
+               "3-group joint OLS (E[n]=150)",
+               "Binary collapse (E[n]=38)",
+               "Binary collapse (E[n]=2)")
+)
+knitr::kable(collapse_tab,
+             col.names = c("MAF", "E[n_G=2]", "Collapse fires?", "OLS regime"),
+             caption = paste("Adaptive collapse decision at n=15,000.",
+                             "Threshold =", THRESH))
+```
+
+## Session information
+
+```{r session}
+sessionInfo()
+```

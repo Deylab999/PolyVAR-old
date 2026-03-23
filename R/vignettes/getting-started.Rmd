@@ -1,0 +1,340 @@
+---
+title: "Getting Started with polyvar"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 3
+    fig_width: 7
+    fig_height: 5
+vignette: >
+  %\VignetteIndexEntry{Getting Started with polyvar}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(collapse=TRUE, comment="#>", fig.align="center")
+```
+
+## Overview
+
+`polyvar` implements the **PV6 Augmented Quantile Kruskal-Wallis** method for
+genome-wide variance QTL detection.  All heavy computation is in compiled C++
+via Rcpp and Armadillo — there are no pure-R fallbacks in this vignette.
+The four Rcpp functions used here are:
+
+| Rcpp function | Purpose |
+|---|---|
+| `rint_transform(y)` | Rank-based inverse normal transformation (Blom 1958) |
+| `compute_bin_boundaries(abs_r, K)` | Pre-compute K=50 quantile cut-points — O(n log n), once per phenotype |
+| `polyvar_scan_cpp(r, G, maf, K, batch_size, n_threads)` | Full PV6: batched OLS + Quantile KW for all M SNPs |
+| `compute_mvds(p_var, p_mean)` | Mean-Variance Decomposition Score |
+
+```{r load}
+library(polyvar)
+packageVersion("polyvar")
+```
+
+---
+
+## Step 1: Simulate genotypes
+
+We simulate $n = 10{,}000$ individuals and $M = 1{,}000$ variants with MAF
+drawn from $\mathrm{Uniform}(0.05, 0.45)$ — matching the typical scale of a
+UK Biobank protein sub-cohort.
+
+```{r sim_geno}
+set.seed(42)
+n   <- 10000L
+M   <- 1000L
+K   <- 50L
+
+maf <- runif(M, 0.05, 0.45)
+
+# (n x M) integer genotype matrix under Hardy-Weinberg
+G <- matrix(NA_integer_, nrow=n, ncol=M)
+for (j in seq_len(M)) {
+  p      <- maf[j]
+  G[, j] <- sample(0L:2L, n, replace=TRUE,
+                   prob = c((1-p)^2, 2*p*(1-p), p^2))
+}
+colnames(G) <- paste0("rs", seq_len(M))
+
+cat("Dimensions:", n, "x", M, "\n")
+cat("MAF range: [", round(min(maf),3), ",", round(max(maf),3), "]\n")
+```
+
+---
+
+## Step 2: Simulate phenotype
+
+Three variant types are embedded in the phenotype:
+
+- **950 null** variants: no effect
+- **25 mQTL**: additive mean shift ($\beta = 0.4$)
+- **25 vQTL**: GxE variance effect ($\gamma = 0.5$) with unmeasured exposure
+
+```{r sim_pheno}
+roles <- c(rep("null", 950L), rep("mQTL", 25L), rep("vQTL", 25L))
+names(roles) <- colnames(G)
+
+denom <- sqrt(2 * maf * (1 - maf))
+Gstar <- sweep(G - 2*maf, 2, denom, "/")   # standardised genotypes (n x M)
+
+set.seed(7)
+y <- rnorm(n)
+for (j in which(roles=="mQTL")) y <- y + 0.4 * Gstar[, j]
+for (j in which(roles=="vQTL")) y <- y + 0.5 * Gstar[, j] * rnorm(n)
+
+cat("Phenotype:  mean =", round(mean(y),3), "  sd =", round(sd(y),3), "\n")
+```
+
+---
+
+## Step 3: RINT using `rint_transform()` [Rcpp]
+
+`rint_transform()` is the compiled C++ Blom transformation.
+It maps $Y_i$ to approximate $\mathcal{N}(0,1)$ via:
+$$\tilde{Y}_i = \Phi^{-1}\!\left(\frac{R_i - 0.375}{n + 0.25}\right)$$
+
+```{r rint}
+y_rint <- rint_transform(y)    # Rcpp call
+cat("After RINT:  mean =", round(mean(y_rint),4),
+                "  sd =",  round(sd(y_rint),4), "\n")
+```
+
+---
+
+## Step 4: Construct LOCO residual
+
+In production, `r = RINT(Y) - phi_hat` where `phi_hat` is the REGENIE
+Step 1 whole-genome ridge LOCO predictor.  Here we simulate a mock predictor
+to make the residual realistic.
+
+```{r loco}
+set.seed(99)
+n_bg  <- 200L
+G_bg  <- matrix(rbinom(n*n_bg, 2L, 0.25), nrow=n, ncol=n_bg)
+phi   <- as.numeric(G_bg %*% rnorm(n_bg, 0, 0.05))
+r     <- y_rint - phi                           # LOCO residual
+
+cat("LOCO residual:  mean =", round(mean(r),4),
+    "  sd =", round(sd(r),4), "\n")
+```
+
+---
+
+## Step 5: PV6 scan using `polyvar_scan_cpp()` [Rcpp]
+
+`polyvar_scan_cpp()` is the main C++ engine.  Internally it:
+
+1. Computes K=50 quantile bin boundaries from `|r|` (once, O(n log n))
+2. Processes SNPs in batches of `batch_size=2000` via Armadillo BLAS
+3. For each SNP: joint 2×2 OLS then Quantile KW via OpenMP-parallel binary search
+
+```{r scan}
+cat("Running polyvar_scan_cpp()  [n=", n, ", M=", M, ", K=", K, "]\n", sep="")
+
+t0  <- proc.time()[3]
+
+out <- polyvar_scan_cpp(
+  r          = r,
+  G_raw      = G,
+  maf        = maf,
+  K          = K,
+  batch_size = 2000L,
+  n_threads  = 1L      # set higher on multi-core machines
+)
+
+cat(sprintf("Elapsed: %.2f s  (%.0f SNPs/s)\n",
+            proc.time()[3]-t0, M/(proc.time()[3]-t0)))
+
+# out contains: beta_hat, delta_hat, p_var, p_mean, boundaries
+str(out, max.level=1)
+```
+
+---
+
+## Step 6: MVDS scores using `compute_mvds()` [Rcpp]
+
+```{r mvds}
+mvds <- compute_mvds(out$p_var, out$p_mean)   # Rcpp call
+
+results <- data.frame(
+  snpid     = colnames(G),
+  role      = roles,
+  maf       = round(maf, 4),
+  beta_hat  = round(out$beta_hat,  5),
+  delta_hat = round(out$delta_hat, 5),
+  p_var     = out$p_var,
+  p_mean    = out$p_mean,
+  mvds      = round(mvds, 4),
+  stringsAsFactors = FALSE
+)
+
+cat("Output data frame:\n"); str(results)
+```
+
+---
+
+## Step 7: Top hits
+
+```{r top_hits}
+cat("Top 10 hits by p_var:\n")
+print(head(results[order(results$p_var),
+                   c("snpid","role","maf","p_var","p_mean","mvds")], 10),
+      digits=4, row.names=FALSE)
+
+cat("\nTop 10 hits by p_mean:\n")
+print(head(results[order(results$p_mean),
+                   c("snpid","role","maf","p_var","p_mean","mvds")], 10),
+      digits=4, row.names=FALSE)
+```
+
+---
+
+## Step 8: Power and calibration
+
+```{r power}
+# Bonferroni threshold for M=1000 tests
+alpha <- 5e-5
+
+cat(sprintf("Threshold: alpha = %.0e (Bonferroni for M=%d)\n", alpha, M))
+cat(sprintf("  vQTL power  (p_var  < alpha): %.0f%%\n",
+            mean(results$p_var[roles=="vQTL"]  < alpha)*100))
+cat(sprintf("  mQTL power  (p_mean < alpha): %.0f%%\n",
+            mean(results$p_mean[roles=="mQTL"] < alpha)*100))
+cat(sprintf("  vQTL FPR    (p_var  < alpha): %.4f\n",
+            mean(results$p_var[roles=="null"]  < alpha)))
+cat(sprintf("  mQTL FPR    (p_mean < alpha): %.4f\n",
+            mean(results$p_mean[roles=="null"] < alpha)))
+```
+
+---
+
+## Step 9: Visualisations
+
+### Manhattan plot
+
+```{r manhattan, fig.cap="Variance QTL p-values. Red = true vQTL; blue = true mQTL; grey = null. Dashed = Bonferroni."}
+col_map <- c(vQTL="#d73027", mQTL="#4575b4", null="#bbbbbb")
+pch_map <- c(vQTL=17, mQTL=17, null=16)
+cex_map <- c(vQTL=1.3, mQTL=1.3, null=0.4)
+
+plot(seq_len(M), -log10(results$p_var),
+     col=col_map[results$role], pch=pch_map[results$role],
+     cex=cex_map[results$role],
+     xlab="Variant index", ylab=expression(-log[10](p[var])),
+     main=sprintf("PV6 variance scan  (n=%d, M=%d)", n, M), las=1)
+abline(h=-log10(alpha), lty=2, col="grey30", lwd=1.2)
+legend("topright", legend=c("vQTL (true GxE)","mQTL (true mean)","Null"),
+       col=col_map[c("vQTL","mQTL","null")], pch=pch_map[c("vQTL","mQTL","null")],
+       pt.cex=c(1.3,1.3,0.8), bty="n", cex=0.85)
+```
+
+### MVDS decomposition plot
+
+```{r mvds_plot, fig.cap="Points above the diagonal (MVDS>0.5) are variance-dominated; below are mean-dominated."}
+valid <- is.finite(results$mvds)
+plot(-log10(results$p_mean[valid]), -log10(results$p_var[valid]),
+     col=col_map[results$role[valid]], pch=pch_map[results$role[valid]],
+     cex=cex_map[results$role[valid]],
+     xlab=expression(-log[10](p[mean])), ylab=expression(-log[10](p[var])),
+     main="MVDS decomposition plot", las=1)
+abline(a=0, b=1, lty=2, col="grey50", lwd=1.2)
+legend("topleft", legend=c("vQTL","mQTL","Null"),
+       col=col_map[c("vQTL","mQTL","null")], pch=pch_map[c("vQTL","mQTL","null")],
+       pt.cex=c(1.3,1.3,0.8), bty="n", cex=0.85)
+```
+
+### MVDS by role (boxplot)
+
+```{r mvds_box, fig.cap="MVDS score by true role. vQTL cluster near 1; mQTL near 0; null is uniform."}
+boxplot(mvds ~ role, data=results[valid,],
+        col=col_map[c("mQTL","null","vQTL")],
+        ylab="MVDS", xlab="True role",
+        main="MVDS score by variant role", las=1,
+        outline=FALSE, ylim=c(0,1))
+abline(h=0.5, lty=2, col="grey50")
+abline(h=c(0.2,0.8), lty=3, col=c("#4575b4","#d73027"))
+```
+
+### QQ-plot: null calibration
+
+```{r qq, fig.cap="QQ-plot of p_var for null variants. Points on the diagonal indicate correct chi2(2) calibration."}
+p_null <- sort(results$p_var[results$role=="null"])
+n_null <- length(p_null)
+expected <- (seq_len(n_null)-0.5)/n_null
+
+plot(-log10(expected), -log10(p_null),
+     pch=16, cex=0.5, col="#555555",
+     xlab=expression("Expected" ~ -log[10](p)),
+     ylab=expression("Observed" ~ -log[10](p)),
+     main="QQ-plot: p_var under null variants", las=1)
+abline(0, 1, col="#d73027", lwd=1.5)
+
+lambda <- median(qchisq(1-p_null, df=2)) / qchisq(0.5, df=2)
+legend("topleft", legend=bquote(lambda == .(round(lambda,3))),
+       bty="n", cex=1.0)
+cat("Genomic inflation lambda =", round(lambda,4), "(should be ~1.0)\n")
+```
+
+---
+
+## Step 10: Locus classification
+
+```{r classify}
+alpha_nom <- 0.05
+results$locus_class <- with(results,
+  ifelse( (p_var<alpha_nom) & !(p_mean<alpha_nom), "vQTL_only",
+  ifelse(!(p_var<alpha_nom) &  (p_mean<alpha_nom), "mQTL_only",
+  ifelse( (p_var<alpha_nom) &  (p_mean<alpha_nom), "dual", "null"))))
+
+cat("Classification table (alpha=0.05):\n")
+print(table(true_role=results$role, classified=results$locus_class))
+```
+
+---
+
+## Step 11: Production usage with REGENIE LOCO
+
+In UK Biobank analyses, replace the mock LOCO with REGENIE Step 1 output:
+
+```{r real_workflow, eval=FALSE}
+library(polyvar)
+
+# 1. Run REGENIE Step 1 (once per phenotype batch)
+polyvar_regenie_step1(
+  plink_prefix = "ukbb_array_pruned",
+  pheno_file   = "olink_proteins.tsv",
+  covar_file   = "covariates.tsv",
+  out_prefix   = "results/step1/step1",
+  prune_in     = "pruned.prune.in",
+  n_threads    = 20L
+)
+
+# 2. PV6 scan for one protein (one HPC job per protein)
+polyvar_scan(
+  pheno_file  = "olink_proteins.tsv",
+  pheno_name  = "IL6",
+  loco_file   = "results/step1/IL6_loco.gz",
+  pgen_prefix = "ukbb_wgs/ukbb",
+  out_prefix  = "results/pv6/IL6",
+  batch_size  = 2000L,
+  n_threads   = 8L,
+  K           = 50L
+)
+
+# 3. Classify and clump
+res   <- polyvar_classify("results/pv6/IL6.tsv.gz")
+leads <- polyvar_clump(res, window_kb=1000, p_threshold=5e-8)
+print(leads[, c("snpid","chrom","pos","p_var","p_mean","mvds","locus_class")])
+```
+
+---
+
+## Session info
+
+```{r session_info}
+sessionInfo()
+```

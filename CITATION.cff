@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use PolyVAR, please cite:"
+title: "PolyVAR: Adaptive Genome-Wide Variance QTL Detection for Biobank-Scale Proteomics and Metabolomics"
+authors:
+  - family-names: Dey
+    given-names: Kushal K.
+version: 0.3.0
+date-released: 2026-03-01
+license: MIT
+repository-code: https://github.com/[ORG]/polyvar
+preferred-citation:
+  type: article
+  title: "PolyVAR: Adaptive Genome-Wide Variance QTL Detection"
+  authors:
+    - family-names: Dey
+      given-names: Kushal K.
+  journal: "Journal of the Royal Statistical Society: Series B"
+  year: 2026
+  doi: "[PLACEHOLDER]"

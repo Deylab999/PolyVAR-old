@@ -1,0 +1,39 @@
+# R
+*.Rproj.user
+*.Rhistory
+*.RData
+*.Ruserdata
+R/src/*.o
+R/src/*.so
+R/src/*.dll
+*.tar.gz
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+*.egg
+
+# Data / results
+*.pgen
+*.pvar
+*.psam
+*.bgen
+*.tsv.gz
+*.bed
+*.bim
+*.fam
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
