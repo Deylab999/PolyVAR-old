@@ -3,7 +3,6 @@
 [![R-CMD-check](https://github.com/Deylab999/PolyVAR/actions/workflows/r-check.yml/badge.svg)](https://github.com/Deylab999/PolyVAR/actions)
 [![Python CI](https://github.com/Deylab999/PolyVAR/actions/workflows/python-ci.yml/badge.svg)](https://github.com/Deylab999/PolyVAR/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![bioRxiv](https://img.shields.io/badge/bioRxiv-preprint-blue)](https://doi.org/10.1101/[PLACEHOLDER])
 
 **PolyVAR** detects variance quantitative trait loci (vQTL) at biobank scale, handling the distributional complexity of blood proteomics and metabolomics phenotypes. The primary method, **PolyVAR-Omni**, adaptively selects between a Kruskal–Wallis rank test and a parametric F-test based on the excess kurtosis of the phenotype residuals — once per phenotype before the genome-wide scan, preserving valid p-value calibration across all variants.
 
