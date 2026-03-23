@@ -1,7 +1,7 @@
 # PolyVAR: Adaptive Genome-Wide Variance QTL Detection
 
-[![R-CMD-check](https://github.com/[ORG]/polyvar/actions/workflows/r-check.yml/badge.svg)](https://github.com/[ORG]/polyvar/actions)
-[![Python CI](https://github.com/[ORG]/polyvar/actions/workflows/python-ci.yml/badge.svg)](https://github.com/[ORG]/polyvar/actions)
+[![R-CMD-check](https://github.com/Deylab999/PolyVAR/actions/workflows/r-check.yml/badge.svg)](https://github.com/Deylab999/PolyVAR/actions)
+[![Python CI](https://github.com/Deylab999/PolyVAR/actions/workflows/python-ci.yml/badge.svg)](https://github.com/Deylab999/PolyVAR/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![bioRxiv](https://img.shields.io/badge/bioRxiv-preprint-blue)](https://doi.org/10.1101/[PLACEHOLDER])
 
@@ -73,13 +73,77 @@ polyvar/
 
 ---
 
+## System requirements
+
+### macOS (Apple Silicon — M1/M2/M3)
+
+The R package compiles C++ code that links against BLAS/LAPACK via RcppArmadillo,
+which requires **gfortran**. On Apple Silicon this must be installed separately before
+installing PolyVAR.
+
+**1. Install gfortran for arm64:**
+
+Download and run the official installer from the R for macOS tools page:
+```
+https://mac.r-project.org/tools/
+```
+Download **`gfortran-14.2-universal.pkg`** and double-click to install, or via the terminal:
+```bash
+curl -O https://mac.r-project.org/tools/gfortran-14.2-universal.pkg
+sudo installer -pkg gfortran-14.2-universal.pkg -target /
+```
+
+**2. Verify the install:**
+```bash
+/opt/gfortran/bin/gfortran --version
+# GNU Fortran (GCC) 14.2.0
+```
+
+**3. Create `~/.R/Makevars`** (tells R where to find the gfortran libraries):
+```bash
+mkdir -p ~/.R
+cat > ~/.R/Makevars << 'EOF'
+FC=/opt/gfortran/bin/gfortran
+F77=/opt/gfortran/bin/gfortran
+FLIBS=-L/opt/gfortran/lib/gcc/aarch64-apple-darwin20.0/14.2.0 -L/opt/gfortran/lib -lgfortran -lquadmath -lm
+EOF
+```
+
+> **Note:** If you installed gfortran via Homebrew instead, point to that path:
+> `FC=$(brew --prefix gfortran)/bin/gfortran` and set `FLIBS` accordingly.
+
+### macOS (Intel)
+
+Install gfortran from the same page above and create a matching `~/.R/Makevars`
+with the x86_64 paths. The [R for macOS FAQ](https://cran.r-project.org/bin/macosx/tools/)
+has up-to-date guidance.
+
+### Linux
+
+gfortran is available via the system package manager and is usually already present
+if you have R and build tools installed:
+```bash
+# Ubuntu/Debian
+sudo apt-get install gfortran
+
+# Fedora/RHEL
+sudo dnf install gcc-gfortran
+```
+
+### Windows
+
+Install [Rtools](https://cran.r-project.org/bin/windows/Rtools/) which bundles
+gfortran. No additional steps needed.
+
+---
+
 ## Installation
 
 ### R package
 
 ```r
 # From GitHub (requires remotes)
-remotes::install_github("[ORG]/polyvar/R")
+remotes::install_github("Deylab999/PolyVAR/R")
 
 # From source (requires Rcpp, RcppArmadillo)
 install.packages(c("Rcpp", "RcppArmadillo"))
@@ -90,7 +154,7 @@ R CMD INSTALL R/
 
 ```bash
 # From GitHub
-pip install git+https://github.com/[ORG]/polyvar.git#subdirectory=python
+pip install git+https://github.com/Deylab999/PolyVAR.git#subdirectory=python
 
 # From source
 cd python && pip install -e .
